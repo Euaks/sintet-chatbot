@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#b91c1c">
+    <title>Central de Atendimento | SINTET</title>
+    <link rel="stylesheet" href="/styles.css">
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <a class="brand" href="/" aria-label="Central de atendimento SINTET">
+          <span class="brand-mark">S</span>
+          <span class="brand-copy"><strong>SINTET</strong><small>Central de atendimento</small></span>
+        </a>
+        <div class="topbar-actions">
+          <span class="connection" id="connectionLabel"><i></i> Central conectada</span>
+          <button class="attendant-button" id="attendantButton" type="button" aria-label="Alterar atendente">
+            <span class="avatar avatar-small" id="attendantInitials">AT</span>
+            <span id="attendantLabel">Atendente</span>
+            <span class="chevron">⌄</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <section class="queue-panel" aria-label="Lista de atendimentos">
+          <div class="queue-heading">
+            <div>
+              <p class="eyebrow">ATENDIMENTO HUMANO</p>
+              <h1>Conversas <span class="total-count" id="totalCount">0</span></h1>
+            </div>
+            <button class="icon-button refresh-button" id="refreshButton" type="button" title="Atualizar lista" aria-label="Atualizar lista">↻</button>
+          </div>
+          <label class="search-box">
+            <span aria-hidden="true">⌕</span>
+            <input id="searchInput" type="search" placeholder="Buscar trabalhador, telefone, protocolo, setor ou atendente" autocomplete="off">
+            <kbd>/</kbd>
+          </label>
+          <nav class="filters" aria-label="Filtrar atendimentos">
+            <button class="filter-chip active" type="button" data-filter="todos">Todos <span id="countTodos">0</span></button>
+            <button class="filter-chip" type="button" data-filter="aguardando">Aguardando <span id="countAguardando">0</span></button>
+            <button class="filter-chip" type="button" data-filter="atendimento">Em atendimento <span id="countAtendimento">0</span></button>
+            <button class="filter-chip" type="button" data-filter="meus">Meus atendimentos</button>
+            <button class="filter-chip" type="button" data-filter="finalizados">Finalizados</button>
+            <select class="sector-filter" id="sectorFilter" aria-label="Filtrar por setor">
+              <option value="">Todos os setores</option>
+            </select>
+          </nav>
+          <div class="ticket-list" id="ticketList" aria-live="polite"></div>
+          <div class="queue-footer"><span class="live-dot"></span> Sincronização automática ativa</div>
+        </section>
+
+        <section class="conversation-panel" aria-label="Conversa selecionada">
+          <div class="conversation-empty" id="conversationEmpty">
+            <div class="empty-illustration" aria-hidden="true">
+              <span class="bubble bubble-back"></span><span class="bubble bubble-front">···</span>
+            </div>
+            <h2>Suas conversas, em um só lugar</h2>
+            <p>Selecione um atendimento para consultar o histórico e continuar a conversa.</p>
+          </div>
+          <div class="conversation-content hidden" id="conversationContent">
+            <header class="conversation-header">
+              <button class="icon-button mobile-back" id="backToList" type="button" aria-label="Voltar à lista">←</button>
+              <span class="avatar" id="chatAvatar">WT</span>
+              <div class="person-heading">
+                <h2 id="chatName">Trabalhador</h2>
+                <p><span id="chatPhone"></span><span class="header-divider">·</span> Protocolo <strong id="chatProtocol"></strong>
+                  <button class="copy-button" id="copyProtocolButton" type="button" aria-label="Copiar protocolo" title="Copiar protocolo">⧉</button>
+                </p>
+              </div>
+              <div class="header-actions">
+                <span class="status-pill" id="chatStatus"></span>
+                <button class="icon-button details-toggle" id="detailsToggle" type="button" title="Mostrar ou ocultar informações" aria-label="Mostrar ou ocultar informações">☷</button>
+              </div>
+            </header>
+            <div class="conversation-context">
+              <span class="context-icon">✳</span>
+              <span>Setor: <strong id="chatSector">—</strong></span>
+              <span class="context-separator"></span>
+              <span id="chatAssignee">Aguardando atendente</span>
+              <button id="assumeButton" type="button" class="text-action">Assumir atendimento</button>
+            </div>
+            <div class="message-area" id="messageArea" aria-live="polite"></div>
+            <form class="composer" id="messageForm">
+              <label class="composer-input">
+                <span class="sr-only">Escreva sua mensagem</span>
+                <textarea id="messageInput" rows="1" maxlength="4000" placeholder="Escreva uma mensagem..." disabled></textarea>
+              </label>
+              <div class="composer-bottom">
+                <span id="composerHint">Assuma o atendimento para responder.</span>
+                <button class="send-button" id="sendButton" type="submit" disabled>
+                  Enviar <span aria-hidden="true">↗</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <aside class="details-panel" id="detailsPanel" aria-label="Informações do atendimento">
+          <div class="details-heading">
+            <div><p class="eyebrow">VISÃO GERAL</p><h2>Detalhes</h2></div>
+            <button class="icon-button close-details mobile-back" id="closeDetails" type="button" aria-label="Fechar informações">×</button>
+          </div>
+          <div class="profile-card">
+            <span class="avatar avatar-large" id="detailsAvatar">WT</span>
+            <h3 id="detailsName">Trabalhador</h3>
+            <p class="copy-line"><span id="detailsPhone">—</span>
+              <button class="copy-button" id="copyPhoneButton" type="button" aria-label="Copiar telefone" title="Copiar telefone">⧉</button>
+            </p>
+          </div>
+          <div class="details-section">
+            <p class="section-label">ATENDIMENTO</p>
+            <dl class="detail-list">
+              <div><dt>Protocolo</dt><dd id="detailsProtocol">—</dd></div>
+              <div><dt>Demanda</dt><dd id="detailsNeed">—</dd></div>
+              <div><dt>Setor responsável</dt><dd id="detailsSector">—</dd></div>
+              <div><dt>Status</dt><dd id="detailsStatus">—</dd></div>
+              <div><dt>Atendente</dt><dd id="detailsAttendant">—</dd></div>
+              <div><dt>Aberto em</dt><dd id="detailsOpened">—</dd></div>
+            </dl>
+          </div>
+          <div class="details-section transfer-section">
+            <label class="section-label" for="sectorSelect">TRANSFERIR PARA</label>
+            <select id="sectorSelect" disabled><option value="">Selecione um setor</option></select>
+            <button class="secondary-button" id="transferButton" type="button" disabled>Transferir atendimento</button>
+          </div>
+          <div class="details-actions">
+            <button class="danger-button" id="closeButton" type="button" disabled>Encerrar atendimento</button>
+            <button class="secondary-button hidden" id="reopenButton" type="button">Reabrir atendimento</button>
+          </div>
+          <p class="retention-note">Históricos armazenados localmente por até 30 dias. Atendimentos em andamento são preservados. Envio de anexos, áudio e documentos ainda não está disponível.</p>
+        </aside>
+      </main>
+    </div>
+
+    <div class="welcome-overlay" id="welcomeOverlay" role="dialog" aria-modal="true" aria-labelledby="welcomeTitle">
+      <form class="welcome-card" id="welcomeForm">
+        <div class="welcome-mark">S</div>
+        <p class="eyebrow">CENTRAL DE ATENDIMENTO</p>
+        <h1 id="welcomeTitle">Bem-vindo ao atendimento SINTET</h1>
+        <p class="welcome-description">Informe seu nome para acessar a central de atendimento.</p>
+        <label for="attendantName">Seu nome</label>
+        <input id="attendantName" name="attendant" type="text" maxlength="80" placeholder="Ex.: Maria Silva" required autocomplete="name">
+        <button class="primary-button" type="submit">Acessar central <span aria-hidden="true">→</span></button>
+        <button class="logout-button hidden" id="logoutButton" type="button">Sair da sessão</button>
+        <p class="welcome-footnote">Seu nome é uma identificação local, não uma autenticação. Ele será exibido nas mensagens e nos registros.</p>
+      </form>
+    </div>
+    <div class="toast-region" id="toastRegion" aria-live="polite"></div>
+    <script src="/app.js" defer></script>
+  </body>
+</html>

@@ -5,6 +5,21 @@ require("dotenv").config();
 
 const qrcode = require("qrcode-terminal");
 const { Client, MessageMedia, LocalAuth } = require("whatsapp-web.js");
+const { AtendimentoStore, createAtendimentoServer } = require("./atendimento-web");
+const {
+  canReplyToTicket,
+  canAssumeInDepartment,
+  claimTicket,
+  closeTicket,
+  createTicketWorkflow,
+  formatAssignedTickets,
+  formatTicketHistory,
+  getTicketsAssignedToUser,
+  getWhatsAppUserId,
+  isConfiguredWhatsAppGroup,
+  isAssignedToWhatsAppUser,
+  resolveTicketDepartment,
+} = require("./ticket-workflow");
 
 // =====================================
 // VARIÁVEIS DE CONTROLE
@@ -12,66 +27,72 @@ const { Client, MessageMedia, LocalAuth } = require("whatsapp-web.js");
 const atendimentoHumano = {};
 const tickets = {};
 const option = {};;
-const GRUPOS_ATENDIMENTO = {
-  filiacao: process.env.GRUPO_FILIACAO,
-  cadastro: process.env.GRUPO_CADASTRO,
-  carteirinha: process.env.GRUPO_CARTEIRINHA,
-  clube: process.env.GRUPO_CLUBE,
-  hospedagem: process.env.GRUPO_HOSPEDAGEM,
-  juridico: process.env.GRUPO_JURIDICO,
-  palmas: process.env.GRUPO_PALMAS,
-  financeiro: process.env.GRUPO_FINANCEIRO,
-  comunicacao: process.env.GRUPO_COMUNICACAO,
-  geral: process.env.GRUPO_GERAL,
+const GROUP_ENVIRONMENT = {
+  filiacao: "GRUPO_FILIACAO",
+  cadastro: "GRUPO_CADASTRO",
+  carteirinha: "GRUPO_CARTEIRINHA",
+  clube: "GRUPO_CLUBE",
+  hospedagem: "GRUPO_HOSPEDAGEM",
+  juridico: "GRUPO_JURIDICO",
+  palmas: "GRUPO_PALMAS",
+  financeiro: "GRUPO_FINANCEIRO",
+  comunicacao: "GRUPO_COMUNICACAO",
+  geral: "GRUPO_GERAL",
 };
+const GRUPOS_ATENDIMENTO = Object.fromEntries(
+  Object.entries(GROUP_ENVIRONMENT).map(([sector, variable]) => {
+    const groupId = String(process.env[variable] || "").trim();
+    return [sector, isConfiguredWhatsAppGroup(groupId) ? groupId : ""];
+  })
+);
+const unconfiguredGroups = Object.entries(GROUP_ENVIRONMENT)
+  .filter(([sector]) => !GRUPOS_ATENDIMENTO[sector])
+  .map(([sector, variable]) => `${sector} (${variable})`);
+if (unconfiguredGroups.length) {
+  console.error(`⚠️ Grupos de atendimento sem configuração: ${unconfiguredGroups.join(", ")}`);
+}
+const invalidGroups = Object.entries(GROUP_ENVIRONMENT)
+  .filter(([, variable]) => {
+    const groupId = String(process.env[variable] || "").trim();
+    return Boolean(groupId) && !isConfiguredWhatsAppGroup(groupId);
+  })
+  .map(([sector, variable]) => `${sector} (${variable})`);
+if (invalidGroups.length) {
+  console.error(`⚠️ IDs de grupo inválidos; esperado um endereço terminado em @g.us: ${invalidGroups.join(", ")}`);
+}
+
+const store = new AtendimentoStore(tickets);
 
 function formatarDataMensagem(data) {
   return new Date(data || Date.now()).toLocaleString("pt-BR");
 }
 
-function adicionarMensagemAoTicket(contatoId, texto, origem = "cliente") {
-  const ticket = tickets[contatoId];
-
-  if (!ticket) return;
-
-  if (!Array.isArray(ticket.mensagensCliente)) {
-    ticket.mensagensCliente = [];
-  }
-
-  ticket.mensagensCliente.push({
-    origem,
-    texto: String(texto || "").trim(),
-    data: new Date(),
-  });
-}
-
 function montarResumoCliente(ticket) {
-  const mensagens = Array.isArray(ticket?.mensagensCliente) ? ticket.mensagensCliente : [];
-
-  if (mensagens.length === 0) {
-    return "Nenhuma informação adicional foi registrada até o momento.";
-  }
-
-  return mensagens
-    .map((item, indice) => `${indice + 1}.  ${item.texto}`)
-    .join("\n");
+  return formatTicketHistory(store, ticket);
 }
 
 // =====================================
 // CONFIGURAÇÃO DO CLIENTE
 // =====================================
+const puppeteerOptions = {
+  headless: true,
+  args: [
+    "--no-sandbox",
+    "--disable-setuid-sandbox",
+    "--disable-dev-shm-usage",
+    "--disable-gpu",
+  ],
+};
+const configuredBrowserPath = String(process.env.PUPPETEER_EXECUTABLE_PATH || "").trim();
+if (configuredBrowserPath) {
+  puppeteerOptions.executablePath = configuredBrowserPath;
+} else if (process.platform === "linux") {
+  puppeteerOptions.executablePath = "/usr/bin/chromium-browser";
+}
+
 const client = new Client({
   authStrategy: new LocalAuth(),
-  puppeteer: {
-    headless: true,
-    executablePath:('/usr/bin/chromium-browser'),
-    args: [
-      "--no-sandbox",
-      "--disable-setuid-sandbox",
-      "--disable-dev-shm-usage",
-      "--disable-gpu",
-    ],
-  },
+  puppeteer: puppeteerOptions,
 });
 
 // =====================================
@@ -89,6 +110,28 @@ client.on("ready", () => {
   console.log("✅ Tudo certo! WhatsApp conectado.");
 });
 
+client.on("message_create", (message) => {
+  if (!message.fromMe || !message.to || message.to.endsWith("@g.us")) return;
+  const text = String(message.body || "").trim();
+  if (!text) return;
+
+  try {
+    const ticket = tickets[message.to];
+    if (ticket?.atendente && text.startsWith(`*${ticket.atendente}*\n\n`)) return;
+    const closedReply = ticket?.status === "fechado" && text.startsWith("✅ Seu atendimento foi encerrado.");
+
+    store.addMessage(message.to, {
+      id: message.id?._serialized,
+      origem: "chatbot",
+      texto: text,
+      data: message.timestamp ? new Date(message.timestamp * 1000) : new Date(),
+      protocoloTicket: closedReply ? ticket.protocolo : undefined,
+    });
+  } catch (error) {
+    console.error("❌ Erro ao registrar mensagem enviada:", error);
+  }
+});
+
 // =====================================
 // DESCONEXÃO
 // =====================================
@@ -100,6 +143,25 @@ client.on("disconnected", (reason) => {
 // INICIALIZA
 // =====================================
 client.initialize();
+
+for (const [contactId, ticket] of Object.entries(tickets)) {
+  if (ticket.status !== "fechado") atendimentoHumano[contactId] = true;
+}
+
+const dashboardServer = createAtendimentoServer({
+  client,
+  tickets,
+  atendimentoHumano,
+  store,
+  groups: GRUPOS_ATENDIMENTO,
+});
+const dashboardPort = Number(process.env.PAINEL_PORTA) || 3000;
+dashboardServer.on("error", (error) => {
+  console.error("❌ Erro ao iniciar a central web:", error);
+});
+dashboardServer.listen(dashboardPort, "127.0.0.1", () => {
+  console.log(`🖥️ Central de atendimento disponível em http://127.0.0.1:${dashboardPort}`);
+});
 
 
 function normalizeText(texto) {
@@ -156,48 +218,107 @@ const getContatoId = (msg) => {
 // CRIANDO TICKET 
 // =====================================
 const createTicket = async (contatoId, msg, departamento) => {
-  atendimentoHumano[contatoId] = true;
+  const destination = resolveTicketDepartment(departamento, GRUPOS_ATENDIMENTO);
+  if (!destination) {
+    await reportTicketCreationFailure(
+      contatoId,
+      "O atendimento humano está temporariamente indisponível porque nenhum grupo responsável está configurado."
+    );
+    return null;
+  }
+
+  const currentTicket = tickets[contatoId];
+  if (currentTicket && currentTicket.status !== "fechado") {
+    await reportTicketCreationFailure(contatoId, "Você já possui um atendimento humano em andamento.");
+    return null;
+  }
 
   const protocolo = Date.now().toString().slice(-6);
+  let ticket;
+  try {
+    const contato = await msg.getContact();
+    ticket = {
+      protocolo,
+      inicio: new Date(),
+      status: "aberto",
+      cliente: contato.pushname || "Não informado",
+      necessidade: option[contatoId],
+      departamento: destination.groupId,
+      setor: destination.sector,
+      contatoId,
+      eventos: [],
+    };
+  } catch (error) {
+    console.error("❌ Não foi possível preparar o ticket:", error);
+    await reportTicketCreationFailure(
+      contatoId,
+      "Não foi possível preparar seu atendimento humano. O atendimento automático continua ativo."
+    );
+    return null;
+  }
 
-  const contato = await msg.getContact();
-
-  tickets[contatoId] = {
-    protocolo,
-    inicio: new Date(),
-    status: "aberto",
-    cliente: contato.pushname || "Não informado",
-    necessidade: option[contatoId],
-    departamento: GRUPOS_ATENDIMENTO[departamento] || GRUPOS_ATENDIMENTO.geral,
-    contatoId: contatoId,
-    mensagensCliente: [],
-  };
-
-  adicionarMensagemAoTicket(contatoId, `Solicitação aberta para: ${option[contatoId] || "Atendimento geral"}`, "sistema");
-
-  await client.sendMessage(
-    tickets[contatoId].departamento,
+  const notification =
     `📩 *NOVO TICKET*\n\n` +
-    `🎫 Protocolo: #\`${protocolo}\`\n` +
-    `👤 Nome: ${tickets[contatoId].cliente}\n` +
-    `💬 Demanda: ${option[contatoId]}\n\n` +
+    `🎫 Protocolo: #\`${ticket.protocolo}\`\n` +
+    `👤 Nome: ${ticket.cliente}\n` +
+    `💬 Demanda: ${ticket.necessidade || "Atendimento geral"}\n\n` +
     `Para assumir:\n` +
     `Digite /assumir -número de protocolo-.\n\n` +
     `Para encerrar:\n` +
-    `Digite /encerrar -número de protocolo-`
-  );
+    `Digite /encerrar -número de protocolo-`;
+  let notificationSent = false;
+  try {
+    await createTicketWorkflow({
+      contactId: contatoId,
+      ticket,
+      tickets,
+      atendimentoHumano,
+      store,
+      notify: async () => {
+        await client.sendMessage(destination.groupId, notification);
+        notificationSent = true;
+      },
+    });
+  } catch (error) {
+    console.error("❌ Não foi possível criar e encaminhar o ticket:", error);
+    if (notificationSent) {
+      try {
+        await client.sendMessage(
+          destination.groupId,
+          `⚠️ O ticket #${protocolo} não foi registrado pela central. Não o assuma; a equipe técnica foi notificada.`
+        );
+      } catch (cancelError) {
+        console.error("❌ Não foi possível avisar o grupo sobre a falha no registro:", cancelError);
+      }
+    }
+    await reportTicketCreationFailure(
+      contatoId,
+      "Não foi possível encaminhar seu atendimento humano. O atendimento automático continua ativo."
+    );
+    return null;
+  }
 
-  console.log(`📞 Atendimento humano iniciado: ${msg.from}`);
+  console.log(`📞 Atendimento humano iniciado: ${contatoId}`);
+  return ticket;
 };
+
+async function reportTicketCreationFailure(contactId, message) {
+  try {
+    await client.sendMessage(contactId, message);
+  } catch (error) {
+    console.error("❌ Não foi possível informar o trabalhador sobre a falha do ticket:", error);
+  }
+}
 
 
 // =====================================
 // BUSCANDO TICKET 
 // =====================================
 const getTicket = (protocolo) => {
-  return Object.entries(tickets).find(
-    ([_, ticket]) => ticket.protocolo == protocolo
+  const entry = Object.entries(tickets).find(
+    ([, ticket]) => String(ticket.protocolo) === String(protocolo)
   );
+  return entry ? [entry[1].contatoId || entry[0], entry[1]] : undefined;
 };
 
 // =====================================
@@ -208,10 +329,9 @@ client.on("message", async (msg) => {
 
     const contatoId = getContatoId(msg);
 
-    if (msg.body.startsWith("/r")) {
-
-      const texto = msg.body.trim();
-      const partes = texto.split(" ");
+    const textoMensagem = String(msg.body || "").trim();
+    if (textoMensagem === "/r" || textoMensagem.startsWith("/r ")) {
+      const partes = textoMensagem.split(/\s+/);
       const protocolo = partes[1];
 
       if (!protocolo) {
@@ -236,6 +356,20 @@ client.on("message", async (msg) => {
 
       const [contatoId, ticket] = resultado;
 
+      if (ticket.status === "fechado") {
+        await client.sendMessage(msg.from, `❌ O ticket #${protocolo} já foi finalizado.`);
+        return;
+      }
+      const userId = getWhatsAppUserId(msg);
+      if (ticket.departamento !== msg.from) {
+        await client.sendMessage(msg.from, "❌ Responda este ticket somente pelo grupo do setor responsável.");
+        return;
+      }
+      if (!canReplyToTicket(ticket, msg.from, userId)) {
+        await client.sendMessage(msg.from, "❌ Somente o atendente responsável pode responder a este ticket.");
+        return;
+      }
+
       if (!mensagem || mensagem.trim() === "") {
         await client.sendMessage(
           msg.from,
@@ -244,17 +378,19 @@ client.on("message", async (msg) => {
         return;
       }
 
-      await client.sendMessage(
-        ticket.contatoId,
-        `*${ticket.atendente}*\n\n${mensagem}`
-      );
+      const atendente = ticket.atendente || "Atendente";
+      await client.sendMessage(ticket.contatoId, `*${atendente}*\n\n${mensagem}`);
+      store.addMessage(ticket.contatoId, {
+        origem: "atendente",
+        remetente: atendente,
+        texto: mensagem,
+        protocoloTicket: ticket.protocolo,
+      });
 
       return;
     }
 
-    const gruposSuporte = Object.values(
-      GRUPOS_ATENDIMENTO
-    );
+    const gruposSuporte = Object.values(GRUPOS_ATENDIMENTO).filter(isConfiguredWhatsAppGroup);
 
 
 
@@ -297,11 +433,17 @@ client.on("message", async (msg) => {
           return;
         }
 
+        const encerradoPor = ticket.atendente || "";
+        if (!isAssignedToWhatsAppUser(ticket, getWhatsAppUserId(msg))) {
+          await client.sendMessage(
+            grupoAtual,
+            "❌ Somente o atendente responsável pode encerrar este ticket."
+          );
+          return;
+        }
         delete atendimentoHumano[contatoId];
-
-        ticket.status = "fechado";
-        ticket.fechadoEm = new Date();
-        ticket.atendente = undefined;
+        closeTicket(ticket, encerradoPor);
+        store.addEvent(ticket, "encerrado", `Atendimento encerrado por ${encerradoPor}.`, encerradoPor);
 
         await client.sendMessage(
           contatoId,
@@ -357,9 +499,25 @@ client.on("message", async (msg) => {
           return;
         }
 
-        ticket.status = "em processo";
-        ticket.atendente = msg._data.notifyName || "Atendente";
-        ticket.atendenteId = msg.author;
+        if (ticket.status === "fechado") {
+          await client.sendMessage(
+            grupoAtual,
+            `❌ Ticket #${protocolo} está finalizado; reabra-o pela central antes de assumir.`
+          );
+          return;
+        }
+        if (!canAssumeInDepartment(ticket, grupoAtual)) {
+          await client.sendMessage(grupoAtual, `❌ Ticket #${protocolo} não está disponível para assumir.`);
+          return;
+        }
+        const atendente = msg._data.notifyName || "Atendente";
+        const atendenteId = getWhatsAppUserId(msg);
+        if (!claimTicket(ticket, atendente, atendenteId)) {
+          await client.sendMessage(grupoAtual, "❌ Não foi possível identificar quem está assumindo o ticket.");
+          return;
+        }
+        const resumoCliente = montarResumoCliente(ticket);
+        store.addEvent(ticket, "assumido", `Atendimento assumido por ${ticket.atendente}.`, ticket.atendente);
 
         await client.sendMessage(
           grupoAtual,
@@ -372,7 +530,7 @@ client.on("message", async (msg) => {
           `🎫 Protocolo: #${ticket.protocolo}\n` +
           `👤 Cliente: ${ticket.cliente}\n` +
           `📌 Demanda: ${ticket.necessidade}\n\n` +
-          `📝 *Mensagens registradas antes da assunção:*\n${montarResumoCliente(ticket)}`
+          `📝 *Mensagens registradas antes da assunção:*\n${resumoCliente}`
         );
 
         // COMANDO INTERNO PARA LISTAGEM DOS TICKETS NÃO FECHADOS  
@@ -431,35 +589,12 @@ client.on("message", async (msg) => {
         return;
       } else if (textoGrupo.startsWith("/meustickets")) {
 
-        const seusTickets = Object.entries(tickets)
-          .filter(([_, ticket]) => ticket.departamento == grupoAtual && ticket.atendente === (msg._data.notifyName || msg.author));
-
-        if (seusTickets.length === 0) {
-
-          await client.sendMessage(
-            grupoAtual,
-            "☑️ Você não possui tickets pendentes."
-          );
-
-          return;
-        }
-
-        let mensagem = "📋 *SEUS TICKETS*\n\n";
-
-        for (const [contatoId, ticket] of seusTickets) {
-
-          mensagem +=
-            `🎫 Protocolo: #\`${ticket.protocolo}\`\n` +
-            `👤 Cliente: ${ticket.cliente}\n` +
-            `🙋 Atendente: ${ticket.atendente}\n` +
-            `📅 Abertura: ${ticket.inicio.toLocaleString("pt-BR")}\n` +
-            `📌 Demanda: ${ticket.necessidade}\n\n`;
-        }
-
-        await client.sendMessage(
+        const seusTickets = getTicketsAssignedToUser(
+          Object.values(tickets),
           grupoAtual,
-          mensagem
+          getWhatsAppUserId(msg)
         );
+        await client.sendMessage(grupoAtual, formatAssignedTickets(seusTickets));
 
         return;
       } else if (textoGrupo.startsWith("/")) {
@@ -478,16 +613,22 @@ client.on("message", async (msg) => {
       return;
     }
 
+    if (!msg.fromMe && msg.from && !msg.from.endsWith("@g.us")) {
+      const receivedText = String(msg.body || "").trim() || `[Mensagem de ${msg.type || "mídia"}]`;
+      store.addMessage(contatoId, {
+        id: msg.id?._serialized,
+        origem: "trabalhador",
+        texto: receivedText,
+        data: msg.timestamp ? new Date(msg.timestamp * 1000) : new Date(),
+      });
+    }
+
     // VERIFICA A VARIÁVEL DE CONTROLE
     if (atendimentoHumano[contatoId]) {
 
       const ticket = tickets[contatoId];
 
-      if (ticket) {
-        adicionarMensagemAoTicket(contatoId, msg.body, ticket.atendenteId ? "cliente" : "cliente_aguardando_assuncao");
-      }
-
-      if (ticket?.atendenteId) {
+      if (ticket?.atendenteId && !String(ticket.atendenteId).startsWith("web:")) {
         await client.sendMessage(
           ticket.atendenteId,
 
@@ -583,12 +724,12 @@ client.on("message", async (msg) => {
             case "8":
               await client.sendMessage(msg.from, `🏨 *SINTET PALMAS*\n\nEnvie as seguintes informações:\n\n• Nome completo\n• CPF\n• Telefone\n• Assunto do atendimento`);
               option[contatoId] = "Atendimento geral";
-              await createTicket(contatoId, msg);
+              await createTicket(contatoId, msg, "palmas");
               break;
             case "9":
               await client.sendMessage(msg.from, `💰 *FINANCEIRO*\n\nEnvie as seguintes informações:\n\n• Nome completo\n• CPF\n• Telefone\n• Assunto do atendimento`);
               option[contatoId] = "Atendimento financeiro";
-              await createTicket(contatoId, msg, "palmas");
+              await createTicket(contatoId, msg, "financeiro");
               break;
             case "10":
               await client.sendMessage(msg.from, `📢 *COMUNICAÇÃO*\n\nEnvie as seguintes informações:\n\n• Nome completo\n• CPF\n• Telefone\n• Assunto do atendimento`);

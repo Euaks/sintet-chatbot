@@ -1,6 +1,7 @@
 {
   "scripts": {
-    "start": "node chatbot.js"
+    "start": "node chatbot.js",
+    "test": "node --test"
   },
   "dependencies": {
     "dotenv": "^16.4.7",
